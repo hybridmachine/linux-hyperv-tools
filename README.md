@@ -54,8 +54,9 @@ kernel with 9P support:
 | Distribution | Kernel support |
 |---|---|
 | Ubuntu 22.04, 24.04, 26.04 | Yes, tested with Ubuntu kernels 5.15, 6.8, 6.17 and 7.3 |
-| Fedora | Yes according to its kernel configuration, not tested |
-| Debian, Arch, openSUSE | Not checked yet |
+| Debian 12 and 13 | Yes, tested with their kernels, 6.1 and 6.12 |
+| Fedora, Arch | Yes according to their kernel configuration, not tested |
+| openSUSE | Not checked yet |
 | RHEL, Rocky, AlmaLinux, CentOS Stream 9 and 10 | No. 9P is turned off, so these need a FUSE fallback that does not exist yet |
 
 ## Security
