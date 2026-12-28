@@ -8,7 +8,6 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,8 +25,11 @@ import (
 
 const usage = `Mount the folder shared by hvshare on the Hyper-V host.
 
-  sudo hvmount [options] MOUNTPOINT
+  sudo hvmount [options] MOUNTPOINT          mount until the next restart
   sudo umount MOUNTPOINT
+
+  sudo hvmount --boot [options] MOUNTPOINT   mount now and at every boot
+  sudo hvmount --no-boot MOUNTPOINT          unmount and stop doing that
 
 Options:
 `
@@ -49,6 +51,11 @@ const (
 	driverFUSE = "fuse"
 )
 
+// defaultCache is the 9P cache mode. "none" would break shared writable memory
+// maps, which linkers and databases use. "mmap" supports them and still shows
+// host edits.
+const defaultCache = "mmap"
+
 func main() {
 	if config := os.Getenv(daemonEnv); config != "" {
 		daemon(config)
@@ -60,10 +67,11 @@ func main() {
 	flag.UintVar(&o.uid, "uid", envID("SUDO_UID"), "user ID that owns the files in the guest")
 	flag.UintVar(&o.gid, "gid", envID("SUDO_GID"), "group ID that owns the files in the guest")
 	flag.BoolVar(&o.readOnly, "read-only", false, "mount read-only even if the host allows writing")
-	// "none" would break shared writable memory maps, which linkers and
-	// databases use. "mmap" supports them and still shows host edits.
-	flag.StringVar(&o.cache, "cache", "mmap", "kernel 9P cache mode; not used by the fuse driver")
+	flag.StringVar(&o.cache, "cache", defaultCache, "kernel 9P cache mode; not used by the fuse driver")
 	flag.StringVar(&o.driver, "driver", driverAuto, "9p, fuse, or auto to use 9p if the kernel has it and fuse if not")
+	boot := flag.Bool("boot", false, "mount now and at every boot, and reconnect if the host goes away")
+	noBoot := flag.Bool("no-boot", false, "undo --boot")
+	service := flag.Bool("service", false, "stay in the foreground and keep the folder mounted; --boot sets this up")
 	flag.Usage = func() {
 		fmt.Fprint(os.Stderr, usage)
 		flag.PrintDefaults()
@@ -74,7 +82,19 @@ func main() {
 		os.Exit(2)
 	}
 	o.target = flag.Arg(0)
-	if err := run(o); err != nil {
+	action := mountOnce
+	switch {
+	case *boot && !*noBoot && !*service:
+		action = enableBoot
+	case *noBoot && !*boot && !*service:
+		action = disableBoot
+	case *service && !*boot && !*noBoot:
+		action = serve
+	case *boot || *noBoot || *service:
+		fmt.Fprintln(os.Stderr, "hvmount: --boot, --no-boot and --service cannot be combined")
+		os.Exit(2)
+	}
+	if err := run(action, o); err != nil {
 		fmt.Fprintln(os.Stderr, "hvmount:", err)
 		os.Exit(1)
 	}
@@ -89,13 +109,18 @@ func envID(name string) uint {
 	return uint(id)
 }
 
-func run(o options) error {
+func run(action func(options) error, o options) error {
 	if os.Geteuid() != 0 {
 		return errors.New("mounting needs root; run it with sudo")
 	}
 	if strings.ContainsRune(o.cache, ',') {
 		return errors.New("invalid --cache value")
 	}
+	return action(o)
+}
+
+// mountOnce mounts the folder and returns.
+func mountOnce(o options) error {
 	target, err := mountpoint(o.target)
 	if err != nil {
 		return err
@@ -104,18 +129,12 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	fd, err := dial(uint32(o.cid), uint32(o.port))
+	fd, share, err := connect(o)
 	if err != nil {
 		return err
 	}
 	// The mount keeps its own reference to the socket.
 	defer unix.Close(fd)
-	share, err := handshake(fd, o)
-	if err != nil {
-		return err
-	}
-
-	share.ReadOnly = share.ReadOnly || o.readOnly
 	if driver == driverFUSE {
 		err = startDaemon(fd, target, share)
 	} else {
@@ -124,12 +143,31 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
+	fmt.Println("Mounted", describe(share, target, driver))
+	return nil
+}
+
+func describe(share wire.Welcome, target, driver string) string {
 	mode := "read-write"
 	if share.ReadOnly {
 		mode = "read-only"
 	}
-	fmt.Printf("Mounted %s on %s (%s, %s)\n", share.Name, target, mode, driver)
-	return nil
+	return fmt.Sprintf("%s on %s (%s, %s)", share.Name, target, mode, driver)
+}
+
+// connect reaches the host and agrees on what will be mounted.
+func connect(o options) (int, wire.Welcome, error) {
+	fd, err := dial(uint32(o.cid), uint32(o.port))
+	if err != nil {
+		return -1, wire.Welcome{}, err
+	}
+	share, err := handshake(fd, o)
+	if err != nil {
+		unix.Close(fd)
+		return -1, share, err
+	}
+	share.ReadOnly = share.ReadOnly || o.readOnly
+	return fd, share, nil
 }
 
 func mount9P(fd int, target string, share wire.Welcome, cache string) error {
@@ -172,23 +210,6 @@ func mountpoint(p string) (string, error) {
 		return "", fmt.Errorf("%s is not a directory", real)
 	}
 	return real, nil
-}
-
-// checkFree reports an error if something is already mounted on dir.
-func checkFree(dir string) error {
-	f, err := os.Open("/proc/self/mountinfo")
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		if fields := strings.Fields(sc.Text()); len(fields) > 4 && unescape.Replace(fields[4]) == dir {
-			return fmt.Errorf("%s already has something mounted on it; to replace it, first run: umount %s", dir, dir)
-		}
-	}
-	return sc.Err()
 }
 
 // chooseDriver loads the kernel modules it needs and picks a way to mount.

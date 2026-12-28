@@ -34,17 +34,49 @@ hvshare serve --vm "Ubuntu" C:\Users\me\src
 
 The guest can only read. Add `--write` before the folder to let it make changes.
 
-**In the Linux guest:**
+**In the Linux guest**, once, from the folder that holds `hvmount`:
+
+```sh
+sudo install hvmount /usr/local/bin/hvmount
+```
+
+Then mount the folder:
 
 ```sh
 sudo mkdir -p /mnt/src
-sudo hvmount /mnt/src
+sudo /usr/local/bin/hvmount /mnt/src
 ```
 
-Files belong to the user who ran `sudo`. Unmount with `sudo umount /mnt/src`.
+The full path matters on Red Hat systems, where `sudo` does not look in
+`/usr/local/bin`. Files belong to the user who ran `sudo`. Unmount with
+`sudo umount /mnt/src`.
 
 If `hvshare` stops, the mount returns errors until you unmount it and run
-`hvmount` again.
+`hvmount` again. To have that done for you, use `--boot`.
+
+### Mount at every boot
+
+```sh
+sudo /usr/local/bin/hvmount --boot /mnt/src
+```
+
+This mounts the folder now and whenever the guest starts, and connects again if
+the host goes away and comes back. It sets up a systemd service that:
+
+- waits for `hvshare` as long as it takes, without holding up startup. Until
+  then, `/mnt/src` is an ordinary empty folder.
+- gives errors while the connection is lost, rather than showing an empty folder.
+  Files that were open at that moment have to be opened again.
+- stops if you unmount the folder by hand, until the next boot.
+
+Run it again to change the options. To undo it:
+
+```sh
+sudo /usr/local/bin/hvmount --no-boot /mnt/src
+```
+
+`systemctl status hvmount-mnt-src` shows what it is doing. `hvshare` does not
+start by itself on Windows yet, so start it there after a restart.
 
 ## Which distributions work
 
@@ -61,12 +93,13 @@ not. It chooses by itself; `--driver 9p` or `--driver fuse` overrides that.
 | Arch | 9P | Not tested; its kernel configuration has what is needed |
 | openSUSE | Unknown | Not tested |
 
-These tests run each distribution's kernel, not its complete system. In
-particular, nothing has been tested with SELinux enforcing, which is the default
-on Fedora and the Red Hat family.
+These tests run each distribution's kernel. AlmaLinux 8, 9 and 10, Fedora 45 and
+Ubuntu 24.04 were also tested as complete systems, including mounting at boot,
+with SELinux enforcing on all of them but Ubuntu, which does not use it. Services that SELinux confines, such as a web
+server, may still be kept out of the folder; that has not been tested.
 
-With FUSE, `hvmount` keeps a process running in the background until the folder is
-unmounted.
+With FUSE, or after `--boot`, `hvmount` keeps a process running in the background
+until the folder is unmounted. `--boot` needs systemd.
 
 ## Security
 
@@ -96,7 +129,7 @@ go test ./...
 
 Run this on Windows too: some checks only mean something there.
 
-The FUSE tests need root and are skipped otherwise.
+The tests that mount something need root and are skipped otherwise.
 
 `test/vm/run.sh` boots a real distribution kernel in QEMU and tests `hvmount`
 against the server, with a local socket standing in for Hyper-V. The kernel can
@@ -108,6 +141,13 @@ test/vm/run.sh vmlinuz-6.8.0-163-generic lib/modules/6.8.0-163-generic
 ```
 
 Set `DRIVER=fuse` to test FUSE on a kernel that also has 9P.
+
+`test/vm/distro.sh` boots a distribution's complete cloud image instead, and tests
+mounting at boot across a restart:
+
+```sh
+test/vm/distro.sh AlmaLinux-9-GenericCloud-latest.x86_64.qcow2
+```
 
 ## License
 

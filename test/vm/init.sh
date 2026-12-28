@@ -50,7 +50,7 @@ finish() {
 	echo "note finished after $(up) s"
 	if [ $failed = 0 ]; then echo "RESULT pass"; else
 		echo "RESULT fail"
-		tail -n 20 /tmp/server.log
+		tail -n 20 /tmp/server.log /tmp/svc.log
 		dmesg | tail -n 20
 	fi
 	poweroff -f
@@ -142,6 +142,57 @@ serve 2 --write /srv/rw
 check "mount again after the helper restarts" $G --port 2 /mnt/rw
 check "unmount" umount /mnt/rw
 umount /mnt/ro
+
+# --service keeps the folder mounted, whatever happens to the host.
+within() { # seconds, command...
+	end=$(($(up) + $1))
+	shift
+	until "$@" 2>/dev/null; do
+		[ "$(up)" -lt $end ] || { tail -n 5 /tmp/svc.log; return 1; }
+		sleep 0.2
+	done
+}
+startsvc() {
+	$G --service --port 3 /mnt/svc 2>/tmp/svc.log &
+	svc=$!
+}
+svcfile() { [ "$(cat /mnt/svc/f)" = "$1" ]; }
+svcmounts() { grep -c ' /mnt/svc ' /proc/mounts; }
+mkdir -p /srv/svc /mnt/svc
+echo one >/srv/svc/f
+startsvc
+check "service waits for a host that is not there" within 15 grep -q "Waiting for the host" /tmp/svc.log
+serve 3 --write /srv/svc
+svcserver=$server
+check "service mounts when the host appears" within 20 svcfile one
+exec 5</mnt/svc/f
+kill -9 $svcserver
+check "service notices a lost host" within 5 grep -q "Lost the connection" /tmp/svc.log
+refuse "folder gives errors instead of looking empty" ls /mnt/svc
+refuse "nothing can be written locally by mistake" sh -c 'echo x >/mnt/svc/stray'
+echo two >/srv/svc/f
+serve 3 --write /srv/svc
+check "service reconnects with a file still open" within 20 svcfile two
+check "only one mount remains" is "$(svcmounts)" 1
+refuse "a file opened before the interruption gives errors" cat <&5
+exec 5<&-
+check "service can write after reconnecting" sh -c 'echo w >/mnt/svc/w; [ "$(cat /srv/svc/w)" = w ]'
+kill -9 $svc
+wait $svc 2>/dev/null
+startsvc
+check "service recovers after being killed" within 10 grep -q "^Mounted" /tmp/svc.log
+check "and leaves one working mount" sh -c '[ "$(grep -c " /mnt/svc " /proc/mounts)" = 1 ] && cat /mnt/svc/f'
+kill $svc
+wait $svc
+check "service stops cleanly" is $? 0
+check "and unmounts" is "$(svcmounts)" 0
+startsvc
+within 10 grep -q "^Mounted" /tmp/svc.log
+umount /mnt/svc
+check "unmounting by hand ends the service" within 5 sh -c "! kill -0 $svc"
+wait $svc
+check "without an error" is $? 0
+
 sleep 1
 check "nothing left running after unmounting" is "$(pidof hvmount)" ""
 check "no stuck processes" is "$(ps -o stat,comm | grep '^D' | grep -v kworker)" ""

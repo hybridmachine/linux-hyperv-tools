@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/hugelgupf/p9/p9"
 	"golang.org/x/sys/unix"
 
@@ -90,37 +91,49 @@ func daemon(config string) {
 	ready := os.NewFile(daemonReadyFD, "ready")
 	unix.CloseOnExec(daemonSocketFD)
 	unix.CloseOnExec(daemonReadyFD)
-	wait, err := serveMount(config)
+	var c daemonConfig
+	err := json.Unmarshal([]byte(config), &c)
+	var server *fuse.Server
+	if err == nil {
+		server, err = mountFUSE(daemonSocketFD, c.Target, c.Source, c.ReadOnly)
+	}
 	if err != nil {
 		fmt.Fprint(ready, strings.TrimSpace(err.Error()))
 		os.Exit(1)
 	}
 	fmt.Fprint(ready, daemonReady)
 	ready.Close()
-	wait()
+	server.Wait()
 }
 
-func serveMount(config string) (wait func(), err error) {
-	var c daemonConfig
-	if err := json.Unmarshal([]byte(config), &c); err != nil {
+// mountFUSE mounts the folder and serves it from this process. It takes over fd.
+func mountFUSE(fd int, target, source string, readOnly bool) (*fuse.Server, error) {
+	// Non-blocking lets Go wait for the socket without tying up threads.
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
 		return nil, err
 	}
-	// Non-blocking lets Go wait for the socket without tying up threads.
-	if err := unix.SetNonblock(daemonSocketFD, true); err != nil {
-		return nil, err
+	conn := os.NewFile(uintptr(fd), "host")
+	fail := func(what string, err error) (*fuse.Server, error) {
+		conn.Close()
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	// 128 KiB is the largest write FUSE sends; leave room for the header.
-	client, err := p9.NewClient(os.NewFile(daemonSocketFD, "host"), p9.WithMessageSize(256<<10))
+	client, err := p9.NewClient(conn, p9.WithMessageSize(256<<10))
 	if err != nil {
-		return nil, fmt.Errorf("talking to the host: %w", err)
+		return fail("talking to the host", err)
 	}
 	root, err := client.Attach("")
 	if err != nil {
-		return nil, fmt.Errorf("talking to the host: %w", err)
+		return fail("talking to the host", err)
 	}
-	server, err := fusefs.Mount(c.Target, root, fusefs.Options{Source: c.Source, ReadOnly: c.ReadOnly})
+	server, err := fusefs.Mount(target, root, fusefs.Options{Source: source, ReadOnly: readOnly})
 	if err != nil {
-		return nil, fmt.Errorf("mounting through FUSE: %w", err)
+		return fail("mounting through FUSE", err)
 	}
-	return server.Wait, nil
+	go func() {
+		server.Wait()
+		conn.Close()
+	}()
+	return server, nil
 }
