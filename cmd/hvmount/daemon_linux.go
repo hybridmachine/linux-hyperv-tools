@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+
+	"github.com/hugelgupf/p9/p9"
+	"golang.org/x/sys/unix"
+
+	"github.com/hybridmachine/linux-hyperv-tools/internal/fusefs"
+	"github.com/hybridmachine/linux-hyperv-tools/internal/wire"
+)
+
+// A FUSE mount only works while a process serves it, so hvmount starts a copy
+// of itself in the background. The copy ends when the folder is unmounted.
+
+// daemonEnv marks the background copy and carries its configuration.
+const daemonEnv = "HVMOUNT_DAEMON"
+
+// Files the background copy inherits.
+const (
+	daemonSocketFD = 3
+	daemonReadyFD  = 4
+)
+
+const daemonReady = "ready"
+
+type daemonConfig struct {
+	Target   string
+	Source   string
+	ReadOnly bool
+}
+
+// startDaemon hands the connected socket to a background process and waits
+// until the folder is mounted.
+func startDaemon(fd int, target string, share wire.Welcome) error {
+	config, err := json.Marshal(daemonConfig{Target: target, Source: source(share), ReadOnly: share.ReadOnly})
+	if err != nil {
+		return err
+	}
+	dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	conn := os.NewFile(uintptr(dup), "host")
+	defer conn.Close()
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	cmd := exec.Command("/proc/self/exe", target)
+	cmd.Args[0] = "hvmount"
+	cmd.Env = append(os.Environ(), daemonEnv+"="+string(config))
+	cmd.Dir = "/"
+	cmd.ExtraFiles = []*os.File{conn, w}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		return fmt.Errorf("starting the background process: %w", err)
+	}
+	// The pipe closes by itself if the process dies.
+	msg, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	switch string(msg) {
+	case daemonReady:
+		return cmd.Process.Release()
+	case "":
+		return fmt.Errorf("the background process failed: %v", cmd.Wait())
+	default:
+		cmd.Wait()
+		return errors.New(string(msg))
+	}
+}
+
+// daemon is the background process.
+func daemon(config string) {
+	ready := os.NewFile(daemonReadyFD, "ready")
+	unix.CloseOnExec(daemonSocketFD)
+	unix.CloseOnExec(daemonReadyFD)
+	wait, err := serveMount(config)
+	if err != nil {
+		fmt.Fprint(ready, strings.TrimSpace(err.Error()))
+		os.Exit(1)
+	}
+	fmt.Fprint(ready, daemonReady)
+	ready.Close()
+	wait()
+}
+
+func serveMount(config string) (wait func(), err error) {
+	var c daemonConfig
+	if err := json.Unmarshal([]byte(config), &c); err != nil {
+		return nil, err
+	}
+	// Non-blocking lets Go wait for the socket without tying up threads.
+	if err := unix.SetNonblock(daemonSocketFD, true); err != nil {
+		return nil, err
+	}
+	// 128 KiB is the largest write FUSE sends; leave room for the header.
+	client, err := p9.NewClient(os.NewFile(daemonSocketFD, "host"), p9.WithMessageSize(256<<10))
+	if err != nil {
+		return nil, fmt.Errorf("talking to the host: %w", err)
+	}
+	root, err := client.Attach("")
+	if err != nil {
+		return nil, fmt.Errorf("talking to the host: %w", err)
+	}
+	server, err := fusefs.Mount(c.Target, root, fusefs.Options{Source: c.Source, ReadOnly: c.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("mounting through FUSE: %w", err)
+	}
+	return server.Wait, nil
+}

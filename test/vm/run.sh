@@ -8,12 +8,13 @@
 # /lib/modules/6.8.0-163-generic. Both can come from an unpacked kernel package,
 # so any distribution's kernel can be tested without installing it.
 #
-# Set CACHE to test another hvmount --cache mode.
+# Set DRIVER to 9p or fuse to choose how hvmount mounts, and CACHE to test
+# another --cache mode.
 #
 # Needs go, qemu-system-x86_64, a static busybox, cpio, depmod, and zstd or xz if
 # the modules are compressed.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 2; }
 kernel=$1 modules=${2%/}
 version=${modules##*/}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,7 +33,7 @@ for f in modules.order modules.builtin modules.builtin.modinfo; do
 	if [ -f "$modules/$f" ]; then cp "$modules/$f" "$root/lib/modules/$version/"; fi
 done
 find "$modules/" -name '9p*.ko*' -o -name 'vsock.ko*' -o -name 'vsock_loopback.ko*' \
-	-o -name 'vmw_vsock_virtio_transport_common.ko*' -o -name 'netfs.ko*' -o -name 'fscache.ko*' |
+	-o -name 'vmw_vsock_virtio_transport_common.ko*' -o -name 'netfs.ko*' -o -name 'fscache.ko*' -o -name 'fuse.ko*' |
 while read -r m; do
 	name=$(basename "$m")
 	case $name in
@@ -49,7 +50,7 @@ accel=tcg
 if [ -w /dev/kvm ]; then accel=kvm; fi
 timeout "${VM_TIMEOUT:-120}" qemu-system-x86_64 -accel $accel -cpu max -m 1024 -smp 2 -nographic -no-reboot \
 	-nic none -kernel "$kernel" -initrd "$work/initrd" \
-	-append "console=ttyS0 quiet loglevel=4 panic=-1 mitigations=off hvcache=${CACHE:-mmap}" </dev/null | tr -d '\r' | tee "$work/log" |
+	-append "console=ttyS0 quiet loglevel=4 panic=-1 mitigations=off hvcache=${CACHE:-mmap} hvdriver=${DRIVER:-auto}" </dev/null | tr -d '\r' | tee "$work/log" |
 	grep -aE '^(ok|FAIL|note|RESULT|KERNEL)|BUG|Oops|blocked for more|Kernel panic' || true
 grep -aq '^RESULT pass' "$work/log" || {
 	echo "--- last console output"

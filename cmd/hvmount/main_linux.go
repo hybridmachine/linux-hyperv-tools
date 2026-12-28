@@ -34,11 +34,24 @@ type options struct {
 	cid, port uint
 	uid, gid  uint
 	readOnly  bool
+	driver    string
 	cache     string
 	target    string
 }
 
+// Ways to mount. 9P runs entirely in the kernel. FUSE needs a background
+// process but works on kernels without 9P, such as Red Hat's.
+const (
+	driverAuto = "auto"
+	driver9P   = "9p"
+	driverFUSE = "fuse"
+)
+
 func main() {
+	if config := os.Getenv(daemonEnv); config != "" {
+		daemon(config)
+		return
+	}
 	var o options
 	flag.UintVar(&o.port, "port", wire.DefaultPort, "vsock port; must match hvshare --port")
 	flag.UintVar(&o.cid, "cid", unix.VMADDR_CID_HOST, "vsock address of the host; only useful for testing")
@@ -47,7 +60,8 @@ func main() {
 	flag.BoolVar(&o.readOnly, "read-only", false, "mount read-only even if the host allows writing")
 	// "none" would break shared writable memory maps, which linkers and
 	// databases use. "mmap" supports them and still shows host edits.
-	flag.StringVar(&o.cache, "cache", "mmap", "kernel 9P cache mode")
+	flag.StringVar(&o.cache, "cache", "mmap", "kernel 9P cache mode; not used by the fuse driver")
+	flag.StringVar(&o.driver, "driver", driverAuto, "9p, fuse, or auto to use 9p if the kernel has it and fuse if not")
 	flag.Usage = func() {
 		fmt.Fprint(os.Stderr, usage)
 		flag.PrintDefaults()
@@ -84,7 +98,8 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	if err := prepareKernel(); err != nil {
+	driver, err := chooseDriver(o.driver)
+	if err != nil {
 		return err
 	}
 	fd, err := dial(uint32(o.cid), uint32(o.port))
@@ -98,67 +113,127 @@ func run(o options) error {
 		return err
 	}
 
-	flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV)
+	share.ReadOnly = share.ReadOnly || o.readOnly
+	if driver == driverFUSE {
+		err = startDaemon(fd, target, share)
+	} else {
+		err = mount9P(fd, target, share, o.cache)
+	}
+	if err != nil {
+		return err
+	}
 	mode := "read-write"
-	if share.ReadOnly || o.readOnly {
-		flags |= unix.MS_RDONLY
+	if share.ReadOnly {
 		mode = "read-only"
 	}
-	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,msize=262144,access=any,cache=%s", fd, fd, o.cache)
-	if err := unix.Mount("hvshare:"+share.Name, target, "9p", flags, data); err != nil {
-		return fmt.Errorf("the kernel refused the mount: %w (see dmesg for details)", err)
-	}
-	fmt.Printf("Mounted %s on %s (%s)\n", share.Name, target, mode)
+	fmt.Printf("Mounted %s on %s (%s, %s)\n", share.Name, target, mode, driver)
 	return nil
 }
+
+func mount9P(fd int, target string, share wire.Welcome, cache string) error {
+	flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV)
+	if share.ReadOnly {
+		flags |= unix.MS_RDONLY
+	}
+	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,msize=262144,access=any,cache=%s", fd, fd, cache)
+	if err := unix.Mount(source(share), target, "9p", flags, data); err != nil {
+		return fmt.Errorf("the kernel refused the mount: %w (see dmesg for details, or try --driver fuse)", err)
+	}
+	return nil
+}
+
+// source is the device name shown by mount(8) and df(1).
+func source(share wire.Welcome) string { return "hvshare:" + share.Name }
 
 func mountpoint(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
 	}
-	if abs, err = filepath.EvalSymlinks(abs); err != nil {
+	// Checked before touching the folder: if hvshare stopped while it was
+	// mounted there, any access fails with a puzzling I/O error.
+	if err := checkFree(abs); err != nil {
 		return "", err
 	}
-	fi, err := os.Stat(abs)
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	if err := checkFree(real); err != nil {
+		return "", err
+	}
+	fi, err := os.Stat(real)
 	if err != nil {
 		return "", err
 	}
 	if !fi.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", abs)
+		return "", fmt.Errorf("%s is not a directory", real)
 	}
-	f, err := os.Open("/proc/self/mountinfo")
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
-	for sc := bufio.NewScanner(f); sc.Scan(); {
-		if fields := strings.Fields(sc.Text()); len(fields) > 4 && unescape.Replace(fields[4]) == abs {
-			return "", fmt.Errorf("%s already has something mounted on it", abs)
-		}
-	}
-	return abs, nil
+	return real, nil
 }
 
-// prepareKernel loads the drivers this needs and explains what is missing.
-func prepareKernel() error {
-	// Failures are ignored: drivers may be built in, and the check below and
-	// the connection attempt report what is really unavailable.
-	for _, m := range []string{"hv_sock", "9p", "9pnet_fd"} {
-		exec.Command("modprobe", "-q", m).Run()
-	}
-	list, err := os.ReadFile("/proc/filesystems")
+// checkFree reports an error if something is already mounted on dir.
+func checkFree(dir string) error {
+	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
 		return err
 	}
-	for line := range strings.Lines(string(list)) {
-		if f := strings.Fields(line); len(f) > 0 && f[len(f)-1] == "9p" {
-			return nil
+	defer f.Close()
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if fields := strings.Fields(sc.Text()); len(fields) > 4 && unescape.Replace(fields[4]) == dir {
+			return fmt.Errorf("%s already has something mounted on it; to replace it, first run: umount %s", dir, dir)
 		}
 	}
-	return errors.New("this kernel has no 9P file system support, which hvmount needs for now.\n" +
-		"Red Hat Enterprise Linux and its rebuilds (Rocky, AlmaLinux, CentOS Stream) leave it out")
+	return sc.Err()
+}
+
+// chooseDriver loads the kernel modules it needs and picks a way to mount.
+func chooseDriver(want string) (string, error) {
+	// Failures are ignored: modules may be built in, and what is really
+	// unavailable shows up in the checks below or when connecting.
+	load := func(modules ...string) {
+		for _, m := range modules {
+			exec.Command("modprobe", "-q", m).Run()
+		}
+	}
+	load("hv_sock")
+	switch want {
+	case driverAuto, driver9P:
+		load("9p", "9pnet_fd")
+		ok, err := hasFilesystem("9p")
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return driver9P, nil
+		}
+		if want == driver9P {
+			return "", errors.New("this kernel has no 9P file system support; use --driver fuse")
+		}
+	case driverFUSE:
+	default:
+		return "", fmt.Errorf("unknown driver %q; choose auto, 9p or fuse", want)
+	}
+	load("fuse")
+	if _, err := os.Stat("/dev/fuse"); err != nil {
+		return "", errors.New("this kernel has neither 9P nor FUSE support, and hvmount needs one of them")
+	}
+	return driverFUSE, nil
+}
+
+func hasFilesystem(name string) (bool, error) {
+	list, err := os.ReadFile("/proc/filesystems")
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(string(list)) {
+		if f := strings.Fields(line); len(f) > 0 && f[len(f)-1] == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func dial(cid, port uint32) (int, error) {

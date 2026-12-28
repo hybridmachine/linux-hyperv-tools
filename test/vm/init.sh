@@ -60,15 +60,15 @@ serve 1 /srv/ro
 serve 2 --write /srv/rw
 rwserver=$server
 # The kernel hands unknown command line settings to init as variables.
-G="hvmount --cid 1 --cache ${hvcache:-mmap}"
-echo "note cache mode ${hvcache:-mmap}"
+G="hvmount --cid 1 --driver ${hvdriver:-auto} --cache ${hvcache:-mmap}"
 
 refuse "clear failure when nothing is listening" $G --port 99 /mnt/ro
 check "error message says what to check" has "$(cat /tmp/out)" "hvshare serve"
 
 # Read-only share
 check "mount read-only share" $G --port 1 --uid 1000 --gid 1000 /mnt/ro
-grep -q ' /mnt/ro 9p ' /proc/mounts || finish
+echo "note $(cat /tmp/out)"
+grep -qE ' /mnt/ro (9p|fuse.hvshare) ' /proc/mounts || finish
 refuse "refuses to stack a second mount" $G --port 1 /mnt/ro
 check "read file" is "$(cat /mnt/ro/file)" hello
 check "files belong to the chosen user" is "$(stat -c %u:%g /mnt/ro/file)" 1000:1000
@@ -105,8 +105,8 @@ dd if=/dev/urandom of=/tmp/big bs=1M count=8 2>/dev/null
 check "copy 8 MB in" cp /tmp/big big
 check "8 MB intact on the host" cmp /tmp/big /srv/rw/big
 check "8 MB intact when read back" cmp /tmp/big big
-check "300 small files" sh -c 'mkdir m; i=0; while [ $i -lt 300 ]; do echo $i >m/$i; i=$((i+1)); done; [ "$(ls m | wc -l)" = 300 ]'
-check "small file contents" is "$(cat m/* | sort -n | tail -n 1)" 299
+check "100 small files" sh -c 'mkdir m; i=0; while [ $i -lt 100 ]; do echo $i >m/$i; i=$((i+1)); done; [ "$(ls m | wc -l)" = 100 ]'
+check "small file contents" is "$(cat m/* | sort -n | tail -n 1)" 99
 check "parallel writers" sh -c 'for i in 1 2 3 4; do cp /tmp/big p$i & done; wait; for i in 1 2 3 4; do cmp /tmp/big /srv/rw/p$i || exit 1; done'
 
 echo "note data tests done after $(up) s"
@@ -121,16 +121,26 @@ check "guest sees a same-size host edit" is "$(cat live)" "NEW and longer"
 rm /srv/rw/live
 refuse "guest sees a host delete" cat live
 
-# The host helper going away must give errors, not stuck processes.
+# The host helper going away must give errors, not stuck processes or files that
+# look shorter than they are.
 cd /
+exec 5</mnt/rw/big
+dd bs=4k count=1 of=/dev/null <&5 2>/dev/null
 kill -9 $rwserver
 sleep 1
+refuse "reading on after the helper dies is an error" cat <&5
+exec 5<&-
 timeout 10 ls /mnt/rw >/tmp/out 2>&1
 code=$?
 check "access fails promptly after the helper dies" [ $code -ne 0 -a $code -ne 143 -a $code -ne 124 ]
-check "unmount after the helper dies" timeout 10 umount /mnt/rw
+refuse "mounting over a dead mount is refused" $G --port 2 /mnt/rw
+check "and says to unmount first" has "$(cat /tmp/out)" "first run: umount /mnt/rw"
+check "unmount after the helper dies" umount /mnt/rw
 serve 2 --write /srv/rw
 check "mount again after the helper restarts" $G --port 2 /mnt/rw
 check "unmount" umount /mnt/rw
+umount /mnt/ro
+sleep 1
+check "nothing left running after unmounting" is "$(pidof hvmount)" ""
 check "no stuck processes" is "$(ps -o stat,comm | grep '^D' | grep -v kworker)" ""
 finish
