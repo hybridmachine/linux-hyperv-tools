@@ -48,16 +48,25 @@ If `hvshare` stops, the mount returns errors until you unmount it and run
 
 ## Which distributions work
 
-`hvmount` is a single static binary with no package dependencies. It needs a
-kernel with 9P support:
+`hvmount` is a single static binary with no package dependencies. It mounts with
+the kernel's own 9P driver where there is one, and through FUSE where there is
+not. It chooses by itself; `--driver 9p` or `--driver fuse` overrides that.
 
-| Distribution | Kernel support |
-|---|---|
-| Ubuntu 22.04, 24.04, 26.04 | Yes, tested with Ubuntu kernels 5.15, 6.8, 6.17 and 7.3 |
-| Debian 12 and 13 | Yes, tested with their kernels, 6.1 and 6.12 |
-| Fedora, Arch | Yes according to their kernel configuration, not tested |
-| openSUSE | Not checked yet |
-| RHEL, Rocky, AlmaLinux, CentOS Stream 9 and 10 | No. 9P is turned off, so these need a FUSE fallback that does not exist yet |
+| Distribution | Mounts with | Tested with kernel |
+|---|---|---|
+| Ubuntu 22.04, 24.04, 26.04 | 9P | 5.15, 6.8, 6.17, 7.3 |
+| Debian 12, 13 | 9P | 6.1, 6.12 |
+| Fedora 45 | 9P | 7.2 |
+| RHEL, AlmaLinux, Rocky Linux 8, 9, 10 | FUSE | AlmaLinux's 4.18, 5.14, 6.12 |
+| Arch | 9P | Not tested; its kernel configuration has what is needed |
+| openSUSE | Unknown | Not tested |
+
+These tests run each distribution's kernel, not its complete system. In
+particular, nothing has been tested with SELinux enforcing, which is the default
+on Fedora and the Red Hat family.
+
+With FUSE, `hvmount` keeps a process running in the background until the folder is
+unmounted.
 
 ## Security
 
@@ -76,6 +85,7 @@ kernel with 9P support:
 - Creating symlinks needs Developer Mode on Windows, and links may not point
   outside the share.
 - Names that Windows cannot store, such as `a:b` or `dot.`, are refused.
+- A file cannot be resized after it has been deleted while still open.
 - File locks work between programs in the guest, but Windows programs do not see them.
 
 ## Testing
@@ -86,6 +96,8 @@ go test ./...
 
 Run this on Windows too: some checks only mean something there.
 
+The FUSE tests need root and are skipped otherwise.
+
 `test/vm/run.sh` boots a real distribution kernel in QEMU and tests `hvmount`
 against the server, with a local socket standing in for Hyper-V. The kernel can
 come from an unpacked package, so other distributions can be tested without
@@ -94,3 +106,5 @@ installing them:
 ```sh
 test/vm/run.sh vmlinuz-6.8.0-163-generic lib/modules/6.8.0-163-generic
 ```
+
+Set `DRIVER=fuse` to test FUSE on a kernel that also has 9P.
