@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package sharefs
 
 // The host is always Windows in production. This file lets the same server run

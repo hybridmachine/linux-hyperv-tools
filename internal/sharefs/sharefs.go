@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Package sharefs exposes one host folder as a 9P2000.L file tree.
 //
 // All file access goes through os.Root, so nothing a guest sends can reach

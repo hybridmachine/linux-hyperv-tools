@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Command fsprobe exercises file operations that shell tools cannot, inside the
 // directory given as its argument.
 package main

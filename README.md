@@ -108,3 +108,13 @@ test/vm/run.sh vmlinuz-6.8.0-163-generic lib/modules/6.8.0-163-generic
 ```
 
 Set `DRIVER=fuse` to test FUSE on a kernel that also has 9P.
+
+## License
+
+Copyright (C) 2026 the linux-hyperv-tools authors.
+
+This is free software under the [GNU General Public License](LICENSE), version 3
+or, at your option, any later version. It comes with no warranty.
+
+The programs include libraries under the Apache 2.0, BSD and MIT licenses. Their
+notices must accompany any binaries you distribute.

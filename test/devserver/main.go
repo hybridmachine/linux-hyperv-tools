@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Command devserver runs the shared-folder server over ordinary transports so
 // it can be tested without a Hyper-V host. It has no access control: never use
 // it to share real files.

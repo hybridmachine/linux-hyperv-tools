@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Command hvshare runs on the Windows host and shares one folder with one
 // Hyper-V virtual machine over a Hyper-V socket.
 package main

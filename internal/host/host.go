@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Package host accepts guest connections and serves the shared folder on them.
 package host
 

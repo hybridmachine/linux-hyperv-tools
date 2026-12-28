@@ -1,4 +1,6 @@
 #!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Runs as PID 1 inside the test VM. See run.sh.
 /bin/busybox --install -s /bin
 export PATH=/bin

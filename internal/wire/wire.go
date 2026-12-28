@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Package wire defines the short handshake a guest and host exchange on a new
 // Hyper-V socket connection, before the stream is handed over to a service.
 //

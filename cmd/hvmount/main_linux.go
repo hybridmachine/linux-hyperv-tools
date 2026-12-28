@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Command hvmount runs in a Linux guest and mounts the folder that hvshare
 // offers on the Hyper-V host.
 //

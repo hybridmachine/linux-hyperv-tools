@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Boots a real distribution kernel in QEMU and tests hvmount against the
 # shared-folder server, using vsock loopback in place of the Hyper-V socket.
 #
@@ -14,7 +16,7 @@
 # Needs go, qemu-system-x86_64, a static busybox, cpio, depmod, and zstd or xz if
 # the modules are compressed.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '4,18s/^# \{0,1\}//p' "$0"; exit 2; }
 kernel=$1 modules=${2%/}
 version=${modules##*/}
 here=$(cd "$(dirname "$0")" && pwd)

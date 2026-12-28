@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //go:build linux
 
 // Package fusefs mounts a 9P file tree through FUSE, for kernels that have no
